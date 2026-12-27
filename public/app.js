@@ -1,27 +1,31 @@
+const WORD_RANGE = { min: 25, max: 35 };
+
 const MODE_BOUNDS = {
-  chill: { min: 9, max: 13, targetWords: 16 },
-  speed: { min: 7, max: 9, targetWords: 10 },
+  chill: { minSize: 15, maxSize: 17 },
+  speed: { minSize: 11, maxSize: 13 },
 };
 
-const STORAGE_KEY = 'anticrossword_state_v4';
+const STORAGE_KEY = 'anticrossword_state_v5';
 const THEME_KEY = 'anticrossword_theme_v1';
 const queryKey = new URLSearchParams(location.search).get('key') || '';
 
 let dictionary = [];
 let state = {
   mode: 'chill',
-  size: 11,
+  size: 15,
   seed: 1,
   grid: [],        // { r, c, isBlock, solution, userChar, isBonus, isSeed }
   words: [],       // { id, word, r, c, dir: 'H'|'V', solved, isSeedWord }
   elapsedSec: 0,
   recentWords: [],
+  celebrated: false,
 };
 
 let activeCell = { r: 0, c: 0 };
 let activeDir = 'H';
 let selectedWordId = null;
 let timerId = null;
+let toastTimer = null;
 
 const elGrid = document.getElementById('grid');
 const elWordList = document.getElementById('wordList');
@@ -32,6 +36,8 @@ const elStatus = document.getElementById('statusLine');
 const elTimer = document.getElementById('timerBox');
 const elWordInput = document.getElementById('wordInput');
 const elThemeBtn = document.getElementById('themeBtn');
+const elToast = document.getElementById('celebrationToast');
+const elToastSub = document.getElementById('toastSub');
 
 function applyTheme(theme) {
   const next = theme === 'dark' ? 'dark' : 'light';
@@ -47,12 +53,12 @@ function randInt(min, max) {
 }
 
 function pickSizeForMode(mode, prevSize) {
-  const { min, max } = MODE_BOUNDS[mode];
+  const { minSize, maxSize } = MODE_BOUNDS[mode];
   const candidates = [];
-  for (let s = min; s <= max; s++) {
+  for (let s = minSize; s <= maxSize; s++) {
     if (s !== prevSize) candidates.push(s);
   }
-  return candidates[randInt(0, candidates.length - 1)] || min;
+  return candidates[randInt(0, candidates.length - 1)] || minSize;
 }
 
 async function loadDictionary() {
@@ -77,14 +83,14 @@ function applyStarterWord(grid, placed) {
   }
 }
 
-function buildBoard(mode, size) {
+function tryPopulateBoard(mode, size, targetWords) {
   const grid = Array.from({ length: size }, (_, r) =>
     Array.from({ length: size }, (_, c) => ({
       r, c, isBlock: true, solution: '', userChar: '', isBonus: false, isSeed: false,
     }))
   );
 
-  const recentSet = new Set(state.recentWords.slice(-80));
+  const recentSet = new Set(state.recentWords.slice(-140));
   const pool = dictionary.filter((w) => w.length <= size);
   const shuffled = [...pool].sort((a, b) => {
     const ra = recentSet.has(a) ? 1 : 0;
@@ -93,8 +99,6 @@ function buildBoard(mode, size) {
   });
 
   const placed = [];
-  const target = MODE_BOUNDS[mode].targetWords;
-
   const first = shuffled.find((w) => w.length <= size - 2) || pool[0];
   if (first) {
     const r = Math.floor(size / 2);
@@ -107,11 +111,11 @@ function buildBoard(mode, size) {
   }
 
   for (const word of shuffled) {
-    if (placed.length >= target) break;
+    if (placed.length >= targetWords) break;
     if (placed.some((p) => p.word === word)) continue;
 
     let didPlace = false;
-    for (let attempt = 0; attempt < 180 && !didPlace; attempt++) {
+    for (let attempt = 0; attempt < 260 && !didPlace; attempt++) {
       const dir = Math.random() < 0.5 ? 'H' : 'V';
       const r0 = randInt(0, size - (dir === 'V' ? word.length : 1));
       const c0 = randInt(0, size - (dir === 'H' ? word.length : 1));
@@ -152,6 +156,35 @@ function buildBoard(mode, size) {
     }
   }
 
+  return { grid, placed };
+}
+
+function buildBoard(mode, size) {
+  const targetWords = randInt(WORD_RANGE.min, WORD_RANGE.max);
+  let best = { size, grid: [], placed: [] };
+
+  const sizesToTry = [size];
+  for (let s = MODE_BOUNDS[mode].minSize; s <= MODE_BOUNDS[mode].maxSize; s++) {
+    if (!sizesToTry.includes(s)) sizesToTry.push(s);
+  }
+
+  for (const candidateSize of sizesToTry) {
+    for (let pass = 0; pass < 4; pass++) {
+      const attempt = tryPopulateBoard(mode, candidateSize, targetWords);
+      if (attempt.placed.length > best.placed.length) {
+        best = { size: candidateSize, ...attempt };
+      }
+      if (attempt.placed.length >= WORD_RANGE.min) {
+        best = { size: candidateSize, ...attempt };
+        break;
+      }
+    }
+    if (best.placed.length >= WORD_RANGE.min) break;
+  }
+
+  const { grid, placed } = best;
+  const finalSize = best.size;
+
   applyStarterWord(grid, placed);
 
   const openCells = grid.flat().filter((cell) => !cell.isBlock);
@@ -159,21 +192,23 @@ function buildBoard(mode, size) {
   const bonusCells = [...bonusCandidates].sort(() => Math.random() - 0.5).slice(0, Math.min(5, bonusCandidates.length));
   bonusCells.forEach((cell) => { cell.isBonus = true; });
 
-  const nextRecent = [...state.recentWords, ...placed.map((p) => p.word)].slice(-120);
+  const nextRecent = [...state.recentWords, ...placed.map((p) => p.word)].slice(-180);
   state = {
     mode,
-    size,
+    size: finalSize,
     seed: Date.now(),
     grid,
     words: placed,
     elapsedSec: 0,
     recentWords: nextRecent,
+    celebrated: false,
   };
 
   const nextWord = placed[1] || placed[0];
   activeCell = nextWord ? { r: nextWord.r, c: nextWord.c } : { r: 0, c: 0 };
   activeDir = nextWord?.dir || 'H';
   selectedWordId = nextWord?.id ?? null;
+  hideToast();
 }
 
 function getRunCells(r0, c0, dir) {
@@ -209,6 +244,19 @@ function evaluateWords() {
     }
     w.solved = ok;
   }
+}
+
+function showToast(text) {
+  elToastSub.textContent = text;
+  elToast.setAttribute('aria-hidden', 'false');
+  elToast.classList.add('is-visible');
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, 4600);
+}
+
+function hideToast() {
+  elToast.classList.remove('is-visible');
+  elToast.setAttribute('aria-hidden', 'true');
 }
 
 function placeWordIntoCurrentRun(rawText) {
@@ -308,6 +356,11 @@ function render() {
   if (words.length > 0 && solvedCount === words.length) {
     elStatus.textContent = `Готово! Сітку закрито за ${formatTime(state.elapsedSec)}.`;
     stopTimer();
+    if (!state.celebrated) {
+      state.celebrated = true;
+      persistState();
+      showToast(`Усі ${words.length} слів на місці (${formatTime(state.elapsedSec)})`);
+    }
   }
 }
 
@@ -453,6 +506,8 @@ document.getElementById('clearBtn').addEventListener('click', () => {
     }
   }
   state.elapsedSec = 0;
+  state.celebrated = false;
+  hideToast();
   startTimer();
   persistState();
   render();
