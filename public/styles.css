@@ -358,3 +358,23 @@ html, body {
     animation: none;
   }
 }
+.timer-box.is-danger {
+  border-color: var(--heart);
+  color: var(--heart);
+  animation: timerShake 0.45s ease-in-out infinite;
+}
+
+.timer-box.is-bonus-flash {
+  background: var(--ok-bg);
+}
+
+.cell.is-conflict {
+  box-shadow: inset 0 0 0 2px var(--heart);
+}
+
+@keyframes timerShake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-2px); }
+  75% { transform: translateX(2px); }
+}
+
