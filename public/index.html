@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Антикросворд</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icons/icon-180.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="top">
+      <h1>Антикросворд</h1>
+      <div class="meta">
+        <span id="score">Очки: 0</span>
+        <button id="new-board" type="button">Нова сітка</button>
+      </div>
+    </header>
+    <section id="board" class="board" aria-label="Сітка"></section>
+    <section class="controls">
+      <input id="guess" type="text" maxlength="8" placeholder="Введи слово..." autocomplete="off" />
+      <button id="submit-word" type="button">Перевірити</button>
+    </section>
+    <p id="status" class="status"></p>
+  </main>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
