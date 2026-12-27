@@ -8,6 +8,20 @@
   --accent: #1f4e78;
   --mark: #efe6b8;
   --ok-bg: #e7f3ea;
+  --hl: #e9eff6;
+}
+
+html[data-theme="dark"] {
+  --paper: #141619;
+  --paper-card: #1c2026;
+  --ink: #eceae4;
+  --muted: #9ea3ad;
+  --line: #49505c;
+  --block: #0c0e11;
+  --accent: #6ea8dc;
+  --mark: #4c431d;
+  --ok-bg: #1b3626;
+  --hl: #263445;
 }
 
 * { box-sizing: border-box; }
@@ -141,25 +155,36 @@ html, body {
 }
 
 .cell.is-word-highlight {
-  background: #e9eff6;
+  background: var(--hl);
 }
 
 .cell.is-bonus.is-word-highlight {
-  background: #e3d38b;
+  filter: brightness(0.92);
 }
 
-.cell-num {
-  position: absolute;
-  top: 2px;
-  left: 3px;
-  font-size: 9px;
-  line-height: 1;
-  color: var(--muted);
-  font-weight: 600;
+.entry-bar {
+  margin-top: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.word-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper-card);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
 }
 
 .words-section {
-  margin-top: 20px;
+  margin-top: 18px;
   padding-top: 14px;
   border-top: 1.5px solid var(--line);
 }
@@ -181,22 +206,22 @@ html, body {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
   gap: 6px 14px;
 }
 
 .word-item {
   display: flex;
   align-items: center;
-  gap: 6px;
   font-size: 14px;
-  padding: 3px 4px;
+  padding: 4px 6px;
   border-radius: 4px;
   cursor: pointer;
+  letter-spacing: 0.03em;
 }
 
 .word-item.is-selected {
-  background: #e9eff6;
+  background: var(--hl);
   font-weight: 700;
 }
 
