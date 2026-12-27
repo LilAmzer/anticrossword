@@ -24,6 +24,7 @@
           <button type="button" class="mode-btn" data-mode="speed">На скорость</button>
         </div>
 
+        <button type="button" class="btn" id="themeBtn">Темна тема</button>
         <div class="timer-box" id="timerBox">00:00</div>
         <button type="button" class="btn" id="newBoardBtn">Нова сітка</button>
         <button type="button" class="btn btn-ghost" id="clearBtn">Очистити</button>
@@ -34,9 +35,24 @@
       <div class="grid" id="grid" aria-label="Сітка антикросворду"></div>
     </section>
 
+    <section class="entry-bar">
+      <input
+        type="text"
+        id="wordInput"
+        class="word-input"
+        placeholder="Оберіть слово або клітинку та введіть…"
+        autocomplete="off"
+        autocorrect="off"
+        autocapitalize="characters"
+        spellcheck="false"
+      />
+      <button type="button" class="btn" id="placeBtn">Вписати</button>
+      <button type="button" class="btn btn-ghost" id="rotateBtn">Повернути</button>
+    </section>
+
     <section class="words-section">
       <div class="section-head">
-        <h2>Слова для вписування</h2>
+        <h2>Слова</h2>
         <span id="progressText">0 / 0</span>
       </div>
       <ul class="word-list" id="wordList"></ul>
