@@ -3,7 +3,7 @@ const MODE_BOUNDS = {
   speed: { min: 7, max: 9, targetWords: 10 },
 };
 
-const STORAGE_KEY = 'anticrossword_state_v3';
+const STORAGE_KEY = 'anticrossword_state_v4';
 const THEME_KEY = 'anticrossword_theme_v1';
 const queryKey = new URLSearchParams(location.search).get('key') || '';
 
@@ -12,8 +12,8 @@ let state = {
   mode: 'chill',
   size: 11,
   seed: 1,
-  grid: [],        // { r, c, isBlock, solution, userChar, isBonus }
-  words: [],       // { id, word, r, c, dir: 'H'|'V', solved }
+  grid: [],        // { r, c, isBlock, solution, userChar, isBonus, isSeed }
+  words: [],       // { id, word, r, c, dir: 'H'|'V', solved, isSeedWord }
   elapsedSec: 0,
   recentWords: [],
 };
@@ -64,10 +64,23 @@ async function loadDictionary() {
     .filter((w) => /^[А-ЯІЇЄҐ]{3,8}$/u.test(w));
 }
 
+function applyStarterWord(grid, placed) {
+  if (!placed.length) return;
+  const starter = placed[0];
+  starter.isSeedWord = true;
+  for (let i = 0; i < starter.word.length; i++) {
+    const r = starter.dir === 'V' ? starter.r + i : starter.r;
+    const c = starter.dir === 'H' ? starter.c + i : starter.c;
+    const cell = grid[r][c];
+    cell.userChar = starter.word[i];
+    cell.isSeed = true;
+  }
+}
+
 function buildBoard(mode, size) {
   const grid = Array.from({ length: size }, (_, r) =>
     Array.from({ length: size }, (_, c) => ({
-      r, c, isBlock: true, solution: '', userChar: '', isBonus: false,
+      r, c, isBlock: true, solution: '', userChar: '', isBonus: false, isSeed: false,
     }))
   );
 
@@ -90,7 +103,7 @@ function buildBoard(mode, size) {
       grid[r][c0 + i].isBlock = false;
       grid[r][c0 + i].solution = first[i];
     }
-    placed.push({ id: 1, word: first, r, c: c0, dir: 'H', solved: false });
+    placed.push({ id: 1, word: first, r, c: c0, dir: 'H', solved: false, isSeedWord: false });
   }
 
   for (const word of shuffled) {
@@ -134,13 +147,16 @@ function buildBoard(mode, size) {
         grid[r][c].isBlock = false;
         grid[r][c].solution = word[i];
       }
-      placed.push({ id: placed.length + 1, word, r: r0, c: c0, dir, solved: false });
+      placed.push({ id: placed.length + 1, word, r: r0, c: c0, dir, solved: false, isSeedWord: false });
       didPlace = true;
     }
   }
 
+  applyStarterWord(grid, placed);
+
   const openCells = grid.flat().filter((cell) => !cell.isBlock);
-  const bonusCells = [...openCells].sort(() => Math.random() - 0.5).slice(0, Math.min(5, openCells.length));
+  const bonusCandidates = openCells.filter((cell) => !cell.isSeed);
+  const bonusCells = [...bonusCandidates].sort(() => Math.random() - 0.5).slice(0, Math.min(5, bonusCandidates.length));
   bonusCells.forEach((cell) => { cell.isBonus = true; });
 
   const nextRecent = [...state.recentWords, ...placed.map((p) => p.word)].slice(-120);
@@ -154,10 +170,10 @@ function buildBoard(mode, size) {
     recentWords: nextRecent,
   };
 
-  const firstOpen = openCells[0] || { r: 0, c: 0 };
-  activeCell = { r: firstOpen.r, c: firstOpen.c };
-  activeDir = placed[0]?.dir || 'H';
-  selectedWordId = placed[0]?.id ?? null;
+  const nextWord = placed[1] || placed[0];
+  activeCell = nextWord ? { r: nextWord.r, c: nextWord.c } : { r: 0, c: 0 };
+  activeDir = nextWord?.dir || 'H';
+  selectedWordId = nextWord?.id ?? null;
 }
 
 function getRunCells(r0, c0, dir) {
@@ -184,6 +200,7 @@ function getRunCells(r0, c0, dir) {
 
 function evaluateWords() {
   for (const w of state.words) {
+    if (w.isSeedWord) { w.solved = true; continue; }
     let ok = true;
     for (let i = 0; i < w.word.length; i++) {
       const r = w.dir === 'V' ? w.r + i : w.r;
@@ -207,7 +224,14 @@ function placeWordIntoCurrentRun(rawText) {
   }
 
   for (let i = 0; i < run.length; i++) {
-    run[i].userChar = word[i];
+    if (run[i].isSeed && run[i].userChar !== word[i]) {
+      elStatus.textContent = `Конфлікт з опорною буквою «${run[i].userChar}».`;
+      return;
+    }
+  }
+
+  for (let i = 0; i < run.length; i++) {
+    if (!run[i].isSeed) run[i].userChar = word[i];
   }
 
   elWordInput.value = '';
@@ -235,6 +259,7 @@ function render() {
       if (cell.isBlock) {
         div.classList.add('is-block');
       } else {
+        if (cell.isSeed) div.classList.add('is-seed');
         if (cell.isBonus) div.classList.add('is-bonus');
         if (highlightSet.has(`${r}:${c}`)) div.classList.add('is-word-highlight');
         if (activeCell.r === r && activeCell.c === c) div.classList.add('is-active');
@@ -333,7 +358,7 @@ document.addEventListener('keydown', (e) => {
   if (!cell || cell.isBlock) return;
 
   if (e.key === 'Backspace') {
-    cell.userChar = '';
+    if (!cell.isSeed) cell.userChar = '';
     moveCursor(activeDir === 'V' ? -1 : 0, activeDir === 'H' ? -1 : 0);
     persistState();
     render();
@@ -342,7 +367,7 @@ document.addEventListener('keydown', (e) => {
 
   const ch = e.key.toUpperCase();
   if (/^[А-ЯІЇЄҐ]$/u.test(ch)) {
-    cell.userChar = ch;
+    if (!cell.isSeed) cell.userChar = ch;
     moveCursor(activeDir === 'V' ? 1 : 0, activeDir === 'H' ? 1 : 0);
     persistState();
     render();
@@ -424,7 +449,7 @@ document.getElementById('newBoardBtn').addEventListener('click', () => {
 document.getElementById('clearBtn').addEventListener('click', () => {
   for (const row of state.grid) {
     for (const cell of row) {
-      if (!cell.isBlock) cell.userChar = '';
+      if (!cell.isBlock && !cell.isSeed) cell.userChar = '';
     }
   }
   state.elapsedSec = 0;
@@ -449,7 +474,10 @@ document.addEventListener('visibilitychange', () => {
     if (!restored) {
       buildBoard('chill', pickSizeForMode('chill', 0));
     }
-    selectedWordId = state.words[0]?.id ?? null;
+    if (!state.grid.flat().some((c) => c.isSeed)) {
+      applyStarterWord(state.grid, state.words);
+    }
+    selectedWordId = state.words[1]?.id ?? state.words[0]?.id ?? null;
     syncModeButtons();
     startTimer();
     render();
