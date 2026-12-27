@@ -3,7 +3,8 @@ const MODE_BOUNDS = {
   speed: { min: 7, max: 9, targetWords: 10 },
 };
 
-const STORAGE_KEY = 'anticrossword_state_v2';
+const STORAGE_KEY = 'anticrossword_state_v3';
+const THEME_KEY = 'anticrossword_theme_v1';
 const queryKey = new URLSearchParams(location.search).get('key') || '';
 
 let dictionary = [];
@@ -11,7 +12,7 @@ let state = {
   mode: 'chill',
   size: 11,
   seed: 1,
-  grid: [],        // { r, c, isBlock, solution, userChar, isBonus, clueNum }
+  grid: [],        // { r, c, isBlock, solution, userChar, isBonus }
   words: [],       // { id, word, r, c, dir: 'H'|'V', solved }
   elapsedSec: 0,
   recentWords: [],
@@ -19,6 +20,7 @@ let state = {
 
 let activeCell = { r: 0, c: 0 };
 let activeDir = 'H';
+let selectedWordId = null;
 let timerId = null;
 
 const elGrid = document.getElementById('grid');
@@ -28,6 +30,17 @@ const elMeta = document.getElementById('metaInfo');
 const elProgress = document.getElementById('progressText');
 const elStatus = document.getElementById('statusLine');
 const elTimer = document.getElementById('timerBox');
+const elWordInput = document.getElementById('wordInput');
+const elThemeBtn = document.getElementById('themeBtn');
+
+function applyTheme(theme) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  elThemeBtn.textContent = next === 'dark' ? 'Світла тема' : 'Темна тема';
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute('content', next === 'dark' ? '#141619' : '#f4f1ea');
+  try { localStorage.setItem(THEME_KEY, next); } catch {}
+}
 
 function randInt(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
@@ -54,7 +67,7 @@ async function loadDictionary() {
 function buildBoard(mode, size) {
   const grid = Array.from({ length: size }, (_, r) =>
     Array.from({ length: size }, (_, c) => ({
-      r, c, isBlock: true, solution: '', userChar: '', isBonus: false, clueNum: null,
+      r, c, isBlock: true, solution: '', userChar: '', isBonus: false,
     }))
   );
 
@@ -69,7 +82,6 @@ function buildBoard(mode, size) {
   const placed = [];
   const target = MODE_BOUNDS[mode].targetWords;
 
-  // Первое слово по центру горизонтально
   const first = shuffled.find((w) => w.length <= size - 2) || pool[0];
   if (first) {
     const r = Math.floor(size / 2);
@@ -91,7 +103,6 @@ function buildBoard(mode, size) {
       const r0 = randInt(0, size - (dir === 'V' ? word.length : 1));
       const c0 = randInt(0, size - (dir === 'H' ? word.length : 1));
 
-      // Проверка границ перед/после слова (разделитель-блок)
       const beforeR = dir === 'V' ? r0 - 1 : r0;
       const beforeC = dir === 'H' ? c0 - 1 : c0;
       const afterR = dir === 'V' ? r0 + word.length : r0;
@@ -109,7 +120,6 @@ function buildBoard(mode, size) {
           if (cell.solution !== word[i]) { conflict = true; break; }
           crosses++;
         } else {
-          // Не даём параллельно прилипнуть к чужим буквам
           const adj = dir === 'H'
             ? [grid[r - 1]?.[c], grid[r + 1]?.[c]]
             : [grid[r]?.[c - 1], grid[r]?.[c + 1]];
@@ -129,15 +139,9 @@ function buildBoard(mode, size) {
     }
   }
 
-  // Выделяем до 5 букв для бонусного слова
   const openCells = grid.flat().filter((cell) => !cell.isBlock);
   const bonusCells = [...openCells].sort(() => Math.random() - 0.5).slice(0, Math.min(5, openCells.length));
   bonusCells.forEach((cell) => { cell.isBonus = true; });
-
-  // Нумерация слов
-  placed.forEach((w, idx) => {
-    grid[w.r][w.c].clueNum = idx + 1;
-  });
 
   const nextRecent = [...state.recentWords, ...placed.map((p) => p.word)].slice(-120);
   state = {
@@ -153,6 +157,29 @@ function buildBoard(mode, size) {
   const firstOpen = openCells[0] || { r: 0, c: 0 };
   activeCell = { r: firstOpen.r, c: firstOpen.c };
   activeDir = placed[0]?.dir || 'H';
+  selectedWordId = placed[0]?.id ?? null;
+}
+
+function getRunCells(r0, c0, dir) {
+  const { size, grid } = state;
+  const startCell = grid[r0]?.[c0];
+  if (!startCell || startCell.isBlock) return [];
+
+  let r = r0;
+  let c = c0;
+  while (grid[r + (dir === 'V' ? -1 : 0)]?.[c + (dir === 'H' ? -1 : 0)] &&
+         !grid[r + (dir === 'V' ? -1 : 0)][c + (dir === 'H' ? -1 : 0)].isBlock) {
+    r += dir === 'V' ? -1 : 0;
+    c += dir === 'H' ? -1 : 0;
+  }
+
+  const run = [];
+  while (r < size && c < size && grid[r]?.[c] && !grid[r][c].isBlock) {
+    run.push(grid[r][c]);
+    r += dir === 'V' ? 1 : 0;
+    c += dir === 'H' ? 1 : 0;
+  }
+  return run;
 }
 
 function evaluateWords() {
@@ -167,6 +194,28 @@ function evaluateWords() {
   }
 }
 
+function placeWordIntoCurrentRun(rawText) {
+  const word = String(rawText || '').trim().toUpperCase().replace(/[^А-ЯІЇЄҐ]/gu, '');
+  if (!word) return;
+
+  const run = getRunCells(activeCell.r, activeCell.c, activeDir);
+  if (!run.length) return;
+
+  if (word.length !== run.length) {
+    elStatus.textContent = `Сюди влізе рівно ${run.length} букв (введено ${word.length}).`;
+    return;
+  }
+
+  for (let i = 0; i < run.length; i++) {
+    run[i].userChar = word[i];
+  }
+
+  elWordInput.value = '';
+  elStatus.textContent = `Вписано: ${word}.`;
+  persistState();
+  render();
+}
+
 function render() {
   evaluateWords();
   const { size, grid, words, mode } = state;
@@ -175,23 +224,8 @@ function render() {
   elGrid.style.gridTemplateColumns = `repeat(${size}, 1fr)`;
   elGrid.innerHTML = '';
 
-  const activeWord = words.find((w) => {
-    for (let i = 0; i < w.word.length; i++) {
-      const r = w.dir === 'V' ? w.r + i : w.r;
-      const c = w.dir === 'H' ? w.c + i : w.c;
-      if (r === activeCell.r && c === activeCell.c && w.dir === activeDir) return true;
-    }
-    return false;
-  });
-
-  const highlightSet = new Set();
-  if (activeWord) {
-    for (let i = 0; i < activeWord.word.length; i++) {
-      const r = activeWord.dir === 'V' ? activeWord.r + i : activeWord.r;
-      const c = activeWord.dir === 'H' ? activeWord.c + i : activeWord.c;
-      highlightSet.add(`${r}:${c}`);
-    }
-  }
+  const run = getRunCells(activeCell.r, activeCell.c, activeDir);
+  const highlightSet = new Set(run.map((cell) => `${cell.r}:${cell.c}`));
 
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
@@ -204,19 +238,14 @@ function render() {
         if (cell.isBonus) div.classList.add('is-bonus');
         if (highlightSet.has(`${r}:${c}`)) div.classList.add('is-word-highlight');
         if (activeCell.r === r && activeCell.c === c) div.classList.add('is-active');
-        if (cell.clueNum) {
-          const num = document.createElement('span');
-          num.className = 'cell-num';
-          num.textContent = cell.clueNum;
-          div.appendChild(num);
-        }
-        div.append(cell.userChar || '');
+        div.textContent = cell.userChar || '';
         div.addEventListener('click', () => {
           if (activeCell.r === r && activeCell.c === c) {
             activeDir = activeDir === 'H' ? 'V' : 'H';
           }
           activeCell = { r, c };
           render();
+          elWordInput.focus();
         });
       }
       elGrid.appendChild(div);
@@ -231,12 +260,13 @@ function render() {
     const li = document.createElement('li');
     li.className = 'word-item';
     if (w.solved) li.classList.add('is-solved');
-    if (activeWord && activeWord.id === w.id) li.classList.add('is-selected');
-    li.textContent = `${w.id}. ${w.word} (${w.dir === 'H' ? '→' : '↓'})`;
+    if (selectedWordId === w.id) li.classList.add('is-selected');
+    li.textContent = w.word;
     li.addEventListener('click', () => {
-      activeCell = { r: w.r, c: w.c };
-      activeDir = w.dir;
+      selectedWordId = w.id;
+      elWordInput.value = w.word;
       render();
+      elWordInput.focus();
     });
     elWordList.appendChild(li);
   }
@@ -286,6 +316,14 @@ function moveCursor(dr, dc) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (document.activeElement === elWordInput) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      placeWordIntoCurrentRun(elWordInput.value);
+    }
+    return;
+  }
+
   if (e.key === 'ArrowRight') { activeDir = 'H'; moveCursor(0, 1); render(); return; }
   if (e.key === 'ArrowLeft')  { activeDir = 'H'; moveCursor(0, -1); render(); return; }
   if (e.key === 'ArrowDown')  { activeDir = 'V'; moveCursor(1, 0); render(); return; }
@@ -309,6 +347,20 @@ document.addEventListener('keydown', (e) => {
     persistState();
     render();
   }
+});
+
+document.getElementById('placeBtn').addEventListener('click', () => {
+  placeWordIntoCurrentRun(elWordInput.value);
+});
+
+document.getElementById('rotateBtn').addEventListener('click', () => {
+  activeDir = activeDir === 'H' ? 'V' : 'H';
+  render();
+  elWordInput.focus();
+});
+
+elThemeBtn.addEventListener('click', () => {
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
 });
 
 async function persistState() {
@@ -389,11 +441,15 @@ document.addEventListener('visibilitychange', () => {
 
 (async function init() {
   try {
+    const savedTheme = localStorage.getItem(THEME_KEY);
+    applyTheme(savedTheme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+
     dictionary = await loadDictionary();
     const restored = await loadSavedState();
     if (!restored) {
       buildBoard('chill', pickSizeForMode('chill', 0));
     }
+    selectedWordId = state.words[0]?.id ?? null;
     syncModeButtons();
     startTimer();
     render();
