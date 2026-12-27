@@ -5,7 +5,7 @@ const MODE_BOUNDS = {
   speed: { minSize: 11, maxSize: 13 },
 };
 
-const STORAGE_KEY = 'anticrossword_state_v5';
+const STORAGE_KEY = 'anticrossword_state_v6';
 const THEME_KEY = 'anticrossword_theme_v1';
 const queryKey = new URLSearchParams(location.search).get('key') || '';
 
@@ -14,11 +14,14 @@ let state = {
   mode: 'chill',
   size: 15,
   seed: 1,
-  grid: [],        // { r, c, isBlock, solution, userChar, isBonus, isSeed }
-  words: [],       // { id, word, r, c, dir: 'H'|'V', solved, isSeedWord }
+  grid: [],
+  words: [],
   elapsedSec: 0,
+  remainingSec: 180,
+  combo: 0,
   recentWords: [],
   celebrated: false,
+  failed: false,
 };
 
 let activeCell = { r: 0, c: 0 };
@@ -26,6 +29,7 @@ let activeDir = 'H';
 let selectedWordId = null;
 let timerId = null;
 let toastTimer = null;
+let lastSolvedIds = new Set();
 
 const elGrid = document.getElementById('grid');
 const elWordList = document.getElementById('wordList');
@@ -83,14 +87,14 @@ function applyStarterWord(grid, placed) {
   }
 }
 
-function tryPopulateBoard(mode, size, targetWords) {
+function tryPopulateBoard(size, targetWords) {
   const grid = Array.from({ length: size }, (_, r) =>
     Array.from({ length: size }, (_, c) => ({
       r, c, isBlock: true, solution: '', userChar: '', isBonus: false, isSeed: false,
     }))
   );
 
-  const recentSet = new Set(state.recentWords.slice(-140));
+  const recentSet = new Set(state.recentWords.slice(-160));
   const pool = dictionary.filter((w) => w.length <= size);
   const shuffled = [...pool].sort((a, b) => {
     const ra = recentSet.has(a) ? 1 : 0;
@@ -114,8 +118,8 @@ function tryPopulateBoard(mode, size, targetWords) {
     if (placed.length >= targetWords) break;
     if (placed.some((p) => p.word === word)) continue;
 
-    let didPlace = false;
-    for (let attempt = 0; attempt < 260 && !didPlace; attempt++) {
+    let bestPlacement = null;
+    for (let attempt = 0; attempt < 340; attempt++) {
       const dir = Math.random() < 0.5 ? 'H' : 'V';
       const r0 = randInt(0, size - (dir === 'V' ? word.length : 1));
       const c0 = randInt(0, size - (dir === 'H' ? word.length : 1));
@@ -145,6 +149,16 @@ function tryPopulateBoard(mode, size, targetWords) {
       }
       if (conflict || crosses === 0) continue;
 
+      // Предпочитаем узлы с 2+ пересечениями, чтобы ошибки сильнее аукались
+      const score = crosses * 10 + Math.random() * 4;
+      if (!bestPlacement || score > bestPlacement.score) {
+        bestPlacement = { r0, c0, dir, score };
+        if (crosses >= 2 && Math.random() < 0.45) break;
+      }
+    }
+
+    if (bestPlacement) {
+      const { r0, c0, dir } = bestPlacement;
       for (let i = 0; i < word.length; i++) {
         const r = dir === 'V' ? r0 + i : r0;
         const c = dir === 'H' ? c0 + i : c0;
@@ -152,7 +166,6 @@ function tryPopulateBoard(mode, size, targetWords) {
         grid[r][c].solution = word[i];
       }
       placed.push({ id: placed.length + 1, word, r: r0, c: c0, dir, solved: false, isSeedWord: false });
-      didPlace = true;
     }
   }
 
@@ -170,7 +183,7 @@ function buildBoard(mode, size) {
 
   for (const candidateSize of sizesToTry) {
     for (let pass = 0; pass < 4; pass++) {
-      const attempt = tryPopulateBoard(mode, candidateSize, targetWords);
+      const attempt = tryPopulateBoard(candidateSize, targetWords);
       if (attempt.placed.length > best.placed.length) {
         best = { size: candidateSize, ...attempt };
       }
@@ -192,7 +205,9 @@ function buildBoard(mode, size) {
   const bonusCells = [...bonusCandidates].sort(() => Math.random() - 0.5).slice(0, Math.min(5, bonusCandidates.length));
   bonusCells.forEach((cell) => { cell.isBonus = true; });
 
+  const budgetSec = Math.max(90, placed.length * 6);
   const nextRecent = [...state.recentWords, ...placed.map((p) => p.word)].slice(-180);
+
   state = {
     mode,
     size: finalSize,
@@ -200,9 +215,14 @@ function buildBoard(mode, size) {
     grid,
     words: placed,
     elapsedSec: 0,
+    remainingSec: budgetSec,
+    combo: 0,
     recentWords: nextRecent,
     celebrated: false,
+    failed: false,
   };
+
+  lastSolvedIds = new Set(placed.filter((w) => w.isSeedWord).map((w) => w.id));
 
   const nextWord = placed[1] || placed[0];
   activeCell = nextWord ? { r: nextWord.r, c: nextWord.c } : { r: 0, c: 0 };
@@ -233,7 +253,27 @@ function getRunCells(r0, c0, dir) {
   return run;
 }
 
+function adjustTimer(deltaSec) {
+  if (state.mode !== 'speed' || state.failed || state.celebrated) return;
+  state.remainingSec = Math.max(0, state.remainingSec + deltaSec);
+  elTimer.classList.remove('is-bonus-flash');
+  void elTimer.offsetWidth;
+  if (deltaSec > 0) elTimer.classList.add('is-bonus-flash');
+  renderTimer();
+  if (state.remainingSec === 0) {
+    triggerTimeOut();
+  }
+}
+
+function triggerTimeOut() {
+  state.failed = true;
+  stopTimer();
+  elStatus.textContent = 'Час вийшов! Натисни «Нова сітка», щоб зіграти ще раз.';
+  persistState();
+}
+
 function evaluateWords() {
+  let newlySolved = 0;
   for (const w of state.words) {
     if (w.isSeedWord) { w.solved = true; continue; }
     let ok = true;
@@ -243,6 +283,20 @@ function evaluateWords() {
       if (state.grid[r][c].userChar !== w.word[i]) { ok = false; break; }
     }
     w.solved = ok;
+    if (ok && !lastSolvedIds.has(w.id)) {
+      newlySolved++;
+      lastSolvedIds.add(w.id);
+    } else if (!ok && lastSolvedIds.has(w.id)) {
+      lastSolvedIds.delete(w.id);
+      state.combo = 0;
+    }
+  }
+
+  if (newlySolved > 0 && state.mode === 'speed' && !state.failed) {
+    state.combo += newlySolved;
+    const bonus = newlySolved * (state.combo >= 3 ? 12 : 8);
+    adjustTimer(bonus);
+    elStatus.textContent = `Комбо ×${state.combo}: +${bonus} сек!`;
   }
 }
 
@@ -260,6 +314,7 @@ function hideToast() {
 }
 
 function placeWordIntoCurrentRun(rawText) {
+  if (state.failed) return;
   const word = String(rawText || '').trim().toUpperCase().replace(/[^А-ЯІЇЄҐ]/gu, '');
   if (!word) return;
 
@@ -271,11 +326,14 @@ function placeWordIntoCurrentRun(rawText) {
     return;
   }
 
+  // Намеренно разрешаем вписать слово «не туда» по длине, кроме опорных букв
+  let mismatches = 0;
   for (let i = 0; i < run.length; i++) {
     if (run[i].isSeed && run[i].userChar !== word[i]) {
-      elStatus.textContent = `Конфлікт з опорною буквою «${run[i].userChar}».`;
+      elStatus.textContent = `Опорна літера «${run[i].userChar}» зафіксована.`;
       return;
     }
+    if (run[i].solution !== word[i]) mismatches++;
   }
 
   for (let i = 0; i < run.length; i++) {
@@ -283,7 +341,13 @@ function placeWordIntoCurrentRun(rawText) {
   }
 
   elWordInput.value = '';
-  elStatus.textContent = `Вписано: ${word}.`;
+  if (mismatches > 0) {
+    state.combo = 0;
+    adjustTimer(-5);
+    elStatus.textContent = `Вписано ${word} — але ${mismatches} перетин(и) під питанням.`;
+  } else {
+    elStatus.textContent = `Вписано: ${word}.`;
+  }
   persistState();
   render();
 }
@@ -309,10 +373,14 @@ function render() {
       } else {
         if (cell.isSeed) div.classList.add('is-seed');
         if (cell.isBonus) div.classList.add('is-bonus');
+        if (cell.userChar && cell.userChar !== cell.solution && state.failed) {
+          div.classList.add('is-conflict');
+        }
         if (highlightSet.has(`${r}:${c}`)) div.classList.add('is-word-highlight');
         if (activeCell.r === r && activeCell.c === c) div.classList.add('is-active');
         div.textContent = cell.userChar || '';
         div.addEventListener('click', () => {
+          if (state.failed) return;
           if (activeCell.r === r && activeCell.c === c) {
             activeDir = activeDir === 'H' ? 'V' : 'H';
           }
@@ -336,6 +404,7 @@ function render() {
     if (selectedWordId === w.id) li.classList.add('is-selected');
     li.textContent = w.word;
     li.addEventListener('click', () => {
+      if (state.failed) return;
       selectedWordId = w.id;
       elWordInput.value = w.word;
       render();
@@ -353,30 +422,56 @@ function render() {
     elBonusSlots.appendChild(slot);
   }
 
-  if (words.length > 0 && solvedCount === words.length) {
-    elStatus.textContent = `Готово! Сітку закрито за ${formatTime(state.elapsedSec)}.`;
+  renderTimer();
+
+  if (words.length > 0 && solvedCount === words.length && !state.failed) {
+    const timeLabel = mode === 'speed'
+      ? `залишилось ${formatTime(state.remainingSec)}`
+      : `за ${formatTime(state.elapsedSec)}`;
+    elStatus.textContent = `Готово! Сітку закрито (${timeLabel}).`;
     stopTimer();
     if (!state.celebrated) {
       state.celebrated = true;
       persistState();
-      showToast(`Усі ${words.length} слів на місці (${formatTime(state.elapsedSec)})`);
+      showToast(`Усі ${words.length} слів на місці · ${timeLabel}`);
     }
   }
 }
 
 function formatTime(sec) {
-  const m = String(Math.floor(sec / 60)).padStart(2, '0');
-  const s = String(sec % 60).padStart(2, '0');
+  const safe = Math.max(0, Math.floor(sec));
+  const m = String(Math.floor(safe / 60)).padStart(2, '0');
+  const s = String(safe % 60).padStart(2, '0');
   return `${m}:${s}`;
+}
+
+function renderTimer() {
+  if (state.mode === 'speed') {
+    elTimer.textContent = formatTime(state.remainingSec);
+    elTimer.classList.toggle('is-danger', state.remainingSec <= 20 && !state.celebrated);
+  } else {
+    elTimer.textContent = formatTime(state.elapsedSec);
+    elTimer.classList.remove('is-danger');
+  }
 }
 
 function startTimer() {
   stopTimer();
-  elTimer.textContent = formatTime(state.elapsedSec);
-  if (state.mode !== 'speed') return;
+  renderTimer();
+  if (state.celebrated || state.failed) return;
+
   timerId = setInterval(() => {
-    state.elapsedSec += 1;
-    elTimer.textContent = formatTime(state.elapsedSec);
+    if (state.mode === 'speed') {
+      state.remainingSec = Math.max(0, state.remainingSec - 1);
+      renderTimer();
+      if (state.remainingSec === 0) {
+        triggerTimeOut();
+        render();
+      }
+    } else {
+      state.elapsedSec += 1;
+      renderTimer();
+    }
   }, 1000);
 }
 
@@ -394,6 +489,7 @@ function moveCursor(dr, dc) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (state.failed) return;
   if (document.activeElement === elWordInput) {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -506,7 +602,11 @@ document.getElementById('clearBtn').addEventListener('click', () => {
     }
   }
   state.elapsedSec = 0;
+  state.remainingSec = Math.max(90, state.words.length * 6);
+  state.combo = 0;
   state.celebrated = false;
+  state.failed = false;
+  lastSolvedIds = new Set(state.words.filter((w) => w.isSeedWord).map((w) => w.id));
   hideToast();
   startTimer();
   persistState();
@@ -515,7 +615,14 @@ document.getElementById('clearBtn').addEventListener('click', () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
-    loadSavedState().then((ok) => { if (ok) { syncModeButtons(); render(); } });
+    loadSavedState().then((ok) => {
+      if (ok) {
+        lastSolvedIds = new Set(state.words.filter((w) => w.solved).map((w) => w.id));
+        syncModeButtons();
+        startTimer();
+        render();
+      }
+    });
   }
 });
 
@@ -532,6 +639,10 @@ document.addEventListener('visibilitychange', () => {
     if (!state.grid.flat().some((c) => c.isSeed)) {
       applyStarterWord(state.grid, state.words);
     }
+    if (typeof state.remainingSec !== 'number') {
+      state.remainingSec = Math.max(90, state.words.length * 6);
+    }
+    lastSolvedIds = new Set(state.words.filter((w) => w.solved).map((w) => w.id));
     selectedWordId = state.words[1]?.id ?? state.words[0]?.id ?? null;
     syncModeButtons();
     startTimer();
