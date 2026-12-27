@@ -261,3 +261,7 @@ html, body {
   font-size: 13px;
   color: var(--muted);
 }
+.cell.is-seed {
+  background: var(--ok-bg);
+  color: var(--ink);
+}
